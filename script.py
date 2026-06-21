@@ -5,6 +5,8 @@ import json
 import csv
 import os
 from datetime import datetime 
+
+import time
 def save_to_csv(data, file_path):
     """Дописывает собранные данные в CSV-файл с автоматическим созданием шапки."""
     try:
@@ -39,43 +41,55 @@ def check_urls(urls, timeout_value, log_file):
         if not url.startswith(('http://', 'https://')):
             url = 'https://' + url
 
-        print(f"\nПроверяем: {url}")
+        # 1. СНАЧАЛА создаем переменную (с маленькой буквы)
+        timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         
+        # 2. ЗАТЕМ используем её в словаре
         result_data = {
-            "url": url,
-            "status": "success",
-            "status_code": None,
-            "elapsed_seconds": None,
-            "error_message": None,
-            "Timestamp": None,
+            "Timestamp": timestamp,     # Теперь ошибки не будет!
+            "URL": url,                 
+            "Status": "DOWN",           
+            "HTTP_Code": "N/A",         
+            "Response_Time_ms": "N/A",  
+            "Error_Message": None
         }
         result_data["Timestamp"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         try:
+            # Отправка гибридного HEAD-запроса
             response = requests.head(url, timeout=timeout_value)
             
+            # Перестраховка через GET при блокировках HEAD
             if response.status_code == 403 or response.status_code == 405:
-                print(f"  [HEAD недоступен, код {response.status_code}]. Пробуем GET...")
                 response = requests.get(url, timeout=timeout_value)
                 
-            print(f"  Статус-код: {response.status_code}")
-            print(f"  Время ответа: {response.elapsed.total_seconds()} сек.")
+            # iii. Считаем время отклика в миллисекундах и округляем до 2 знаков
+            response_time_ms = round(response.elapsed.total_seconds() * 1000, 2)
             
-            result_data["status_code"] = response.status_code
-            result_data["elapsed_seconds"] = response.elapsed.total_seconds()
+            # iv. Определяем статус UP (если код 2xx, т.е. от 200 до 299)
+            if 200 <= response.status_code < 300:
+                status_str = "UP"
+            else:
+                status_str = "DOWN"
+                
+            # Заполняем собранные данные
+            result_data["Status"] = status_str
+            result_data["HTTP_Code"] = response.status_code
+            result_data["Response_Time_ms"] = response_time_ms
+            
+            # Вывод лога в консоль (а)
+            print(f"[{timestamp}] URL: {url} | Status: {status_str} | Code: {response.status_code} | Time: {response_time_ms} ms")
             
         except Timeout:
-            error_text = f"Превышен таймаут ожидания ({timeout_value} сек.)"
-            print(f"  Ошибка: {error_text}")
-            result_data["status"] = "timeout"
-            result_data["error_message"] = error_text
+            error_text = f"Timeout ({timeout_value}s)"
+            result_data["Error_Message"] = error_text
+            print(f"[{timestamp}] URL: {url} | Status: DOWN | Error: {error_text}")
             
         except RequestException as e:
-            error_text = str(e)
-            print(f"  Ошибка запроса: {error_text}")
-            result_data["status"] = "error"
-            result_data["error_message"] = error_text
+            error_text = type(e).__name__  # Короткое имя сетевой ошибки
+            result_data["Error_Message"] = error_text
+            print(f"[{timestamp}] URL: {url} | Status: DOWN | Error: {error_text}")
 
-        # Сохранение
+        # Запись лога в CSV-файл (а)
         save_to_csv(result_data, log_file)
         
     print(f"\n--- ПРОВЕРКА ЗАВЕРШЕНА ---")
@@ -86,11 +100,9 @@ def main():
     parser.add_argument('-f', '--file', default='links.txt', help='Путь к файлу со ссылками')
     parser.add_argument('--timeout', type=int, default=5, help='Максимальное время ожидания')
     parser.add_argument('--log', default='results.csv', help='Путь к CSV-файлу лога')
-
+    parser.add_argument('--interval', type=int, default=1, help='...')
     args = parser.parse_args()
-    if os.path.exists(args.log):
-        os.remove(args.log)
-        print(f"[ИНФО]: Старый файл {args.log} успешно очищен для новой записи.")
+    
     # Сбор URL-адресов
     if args.urls:
         print(f"[ИНФО]: Получены URL из командной строки.")
@@ -104,8 +116,17 @@ def main():
         except FileNotFoundError:
             print(f"[ОШИБКА]: Файл '{args.file}' не найден, и аргументы командной строки не переданы.")
             return
-
-    check_urls(urls_to_check, args.timeout, args.log)
-
+    if os.path.exists(args.log):
+        os.remove(args.log)
+        print(f"[ИНФО]: Старый файл {args.log} успешно очищен для новой записи.")
+    try:
+       
+        while True:
+            check_urls(urls_to_check, args.timeout, args.log)
+            print(f"Ожидание {args.interval} мин. до следующей проверки...")
+            time.sleep(args.interval * 60)  # Переводим минуты в секунды [1]
+    except KeyboardInterrupt:
+        print("\n[ИНФО]: Скрипт остановлен пользователем.")
+    
 if __name__ == '__main__':
     main()
